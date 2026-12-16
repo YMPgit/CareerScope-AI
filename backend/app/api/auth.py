@@ -52,7 +52,11 @@ def _profile_out(user: User) -> dict:
 def _set_cookie_pair(response: Response, user_id: int, request: Request | None = None) -> None:
     token, _, exp = security.create_access_token(user_id)
     max_age = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
-    secure = request.url.scheme == "https" if request else settings.is_production
+    if request:
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+        secure = proto == "https" or settings.is_production
+    else:
+        secure = settings.is_production
     set_auth_cookies(response, token, "", max_age, secure=secure)
 
 
@@ -119,7 +123,8 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
                 db.commit()
         except Exception:  # noqa: BLE001
             logger.debug("Logout token decode failed")
-    clear_auth_cookies(response, secure=request.url.scheme == "https")
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    clear_auth_cookies(response, secure=(proto == "https" or settings.is_production))
     return {"message": "Signed out successfully."}
 
 
@@ -178,7 +183,8 @@ def reset_password(payload: ResetPasswordRequest, request: Request, response: Re
     user.password_hash = security.hash_password(payload.new_password)
     db.commit()
 
-    clear_auth_cookies(response, secure=request.url.scheme == "https")
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    clear_auth_cookies(response, secure=(proto == "https" or settings.is_production))
     return MessageOut(message="Password updated. You can now sign in with your new password.")
 
 

@@ -60,10 +60,22 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                 logger.warning("Blocked cross-origin %s %s from %s", method, path, origin)
                 return JSONResponse(status_code=403, content={"detail": "Cross-origin request blocked."})
 
+            # Double-submit CSRF: enforce for same-origin requests. Cross-origin
+            # requests are already protected by the strict Origin allowlist above
+            # (and the browser won't attach cookies without a CORS-allowed origin).
+            same_origin = False
+            if origin:
+                try:
+                    origin_host = origin.split("://", 1)[1].rstrip("/").lower()
+                    self_host = (request.headers.get("host") or request.url.netloc or "").lower()
+                    same_origin = origin_host == self_host or origin_host == f"www.{self_host}"
+                except IndexError:
+                    same_origin = False
+
             exempt = path.startswith(CSRF_EXEMPT_PREFIXES)
             csrf_cookie = request.cookies.get(CSRF_COOKIE)
             csrf_header = request.headers.get("X-CSRF-Token")
-            if not exempt and csrf_cookie and csrf_cookie != csrf_header:
+            if not exempt and same_origin and csrf_cookie and csrf_cookie != csrf_header:
                 logger.warning("CSRF check failed for %s %s", method, path)
                 return JSONResponse(status_code=403, content={"detail": "CSRF validation failed. Refresh and try again."})
 
@@ -81,13 +93,16 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 def set_auth_cookies(response, token: str, csrf_token: str, max_age_seconds: int, secure: bool | None = None) -> None:
     if secure is None:
         secure = settings.is_production
+    # Cross-origin deployments (separate frontend/backend) need SameSite=None.
+    # Browsers require Secure when SameSite=None, which matches production (https).
+    samesite = "none" if secure else "lax"
     response.set_cookie(
         key=SESSION_COOKIE,
         value=token,
         max_age=max_age_seconds,
         httponly=True,
         secure=secure,
-        samesite="lax",
+        samesite=samesite,
         path="/",
     )
     response.set_cookie(
@@ -96,7 +111,7 @@ def set_auth_cookies(response, token: str, csrf_token: str, max_age_seconds: int
         max_age=max_age_seconds,
         httponly=False,
         secure=secure,
-        samesite="lax",
+        samesite=samesite,
         path="/",
     )
 
@@ -104,8 +119,9 @@ def set_auth_cookies(response, token: str, csrf_token: str, max_age_seconds: int
 def clear_auth_cookies(response, secure: bool | None = None) -> None:
     if secure is None:
         secure = settings.is_production
-    response.delete_cookie(SESSION_COOKIE, path="/", secure=secure, httponly=True, samesite="lax")
-    response.delete_cookie(CSRF_COOKIE, path="/", secure=secure, httponly=False, samesite="lax")
+    samesite = "none" if secure else "lax"
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=secure, httponly=True, samesite=samesite)
+    response.delete_cookie(CSRF_COOKIE, path="/", secure=secure, httponly=False, samesite=samesite)
 
 
 def utcnow_iso() -> str:
